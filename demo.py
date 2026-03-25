@@ -3,7 +3,7 @@ import random
 import subprocess
 from itertools import combinations
 
-def generate_shuffled_batch(input_folder, output_folder, max_count=5):
+def generate_shuffled_batch(input_folder, output_folder, max_count=5, merge_num=3):
     # 路径标准化：处理用户输入的斜杠问题
     input_folder = os.path.abspath(input_folder)
     output_folder = os.path.abspath(output_folder)
@@ -18,12 +18,12 @@ def generate_shuffled_batch(input_folder, output_folder, max_count=5):
     # 1. 扫描所有 mp4 视频
     all_videos = [os.path.join(input_folder, f) for f in os.listdir(input_folder) if f.endswith('.mp4')]
     
-    if len(all_videos) < 3:
-        print(f"素材不足 3 个（当前有 {len(all_videos)} 个），无法进行三合一混剪")
+    if len(all_videos) < merge_num:
+        print(f"素材不足 {merge_num} 个（当前有 {len(all_videos)} 个），无法进行 {merge_num} 合一混剪")
         return
 
     # 2. 生成组合并随机抽取
-    all_combinations = list(combinations(all_videos, 3))
+    all_combinations = list(combinations(all_videos, merge_num))
     random.shuffle(all_combinations)
     selected_combinations = all_combinations[:max_count]
 
@@ -40,7 +40,7 @@ def generate_shuffled_batch(input_folder, output_folder, max_count=5):
         # 记录本次使用的关键去重参数，用于生成更具描述性的文件名
         used_params = []
         
-        for idx in range(3):
+        for idx in range(merge_num):
             # --- 1. 动态缩放与位移 (0.96-0.98，留出偏移空间防止黑边) ---
             m_scale = random.uniform(0.96, 0.98)
             main_w = int(1080 * m_scale / 2) * 2 
@@ -81,7 +81,9 @@ def generate_shuffled_batch(input_folder, output_folder, max_count=5):
             a_list.append(a)
 
         # 拼接优化：用 ";" 连接列表元素，确保没有多余或缺失的分号导致 FFmpeg 报错
-        filter_complex = ";".join(f_list) + ";" + ";".join(a_list) + ";" + f"[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[outv][outa]"
+        # 动态生成 concat 的输入标签，例如 [v0][a0][v1][a1]...
+        concat_inputs = "".join([f"[v{idx}][a{idx}]" for idx in range(merge_num)])
+        filter_complex = ";".join(f_list) + ";" + ";".join(a_list) + ";" + f"{concat_inputs}concat=n={merge_num}:v=1:a=1[outv][outa]"
 
         # 生成基于去重规则的动态文件名 (格式: remix_索引_素材组合及参数摘要.mp4)
         # 例如: remix_1_vid1_s97g101_vid2_s96g98_vid3_s98g102.mp4
@@ -98,4 +100,5 @@ def generate_shuffled_batch(input_folder, output_folder, max_count=5):
 input_path = r"D:\workplace\FFmpeg\video_tang"  # 使用 r 前缀
 output_path = r"D:\workplace\FFmpeg\output_shuffled"
 
-generate_shuffled_batch(input_path, output_path, max_count=10)
+# 可以通过 merge_num 参数自由控制是 3合1、4合1 还是 5合1
+generate_shuffled_batch(input_path, output_path, max_count=10, merge_num=3)
