@@ -31,51 +31,66 @@ def generate_shuffled_batch(input_folder, output_folder, max_count=5):
         v_list = list(combo)
         random.shuffle(v_list)
         
-        output_name = os.path.join(output_folder, f"remix_{i+1}.mp4")
         inputs = "".join([f'-i "{v}" ' for v in v_list])
         
         # 3. 针对“带文字素材”的专业去重滤镜
         f_list = []
         a_list = []
+        
+        # 记录本次使用的关键去重参数，用于生成更具描述性的文件名
+        used_params = []
+        
         for idx in range(3):
-            # --- 在 Python 层生成随机数，确保 FFmpeg 命令字符串结构简单 ---
-            main_scale = random.uniform(0.88, 0.94) # 主体缩放
-            main_w = int(1080 * main_scale / 2) * 2 # 确保计算后的宽度是偶数 (H264要求)
-            blur_val = random.randint(30, 50)      # 模糊程度
-            r_mix = random.uniform(0.99, 1.01)     # 极微小色偏
-            g_mix = random.uniform(0.99, 1.01)
-            gamma = random.uniform(0.95, 1.05)     # 伽马值
-            
-            # 音频去重随机数
-            atempo = random.uniform(0.98, 1.02)    # 极微小变速
-            volume = random.uniform(0.95, 1.05)    # 极微小音量变化
-            
-            # 在 Python 里算好偏移位置，避免 FFmpeg 解析 random 函数出错
-            # 1080 * (1 - 0.9) 大约有 100 像素边距，随机偏移 15 像素以内非常安全
-            rand_x_offset = random.randint(-15, 15)
-            rand_y_offset = random.randint(-15, 15)
+            # --- 1. 动态缩放与位移 (0.96-0.98，留出偏移空间防止黑边) ---
+            m_scale = random.uniform(0.96, 0.98)
+            main_w = int(1080 * m_scale / 2) * 2 
+            r_x = random.randint(-6, 6) # 随机横向位移
+            r_y = random.randint(-6, 6) # 随机纵向位移
 
-            # --- 重新构建滤镜链 ---
-            # 改进：增加统一帧率(fps=30)防止合并报错，背景裁切防止非竖屏素材拉伸变形
+            # --- 2. 视觉指纹深度重组 (eq滤镜) ---
+            # 亮度/对比度/伽马值的微量波动 (肉眼无感，数据剧变)
+            bright = random.uniform(-0.015, 0.015)
+            cont = random.uniform(1.0, 1.02)
+            gamma = random.uniform(0.97, 1.03)
+            # 随机锐化 (让画面更具质感，提升平台权重)
+            sh_val = random.uniform(0.3, 0.7)
+            
+            # 提取原视频文件名的前几个字符（如果有的话）或者使用序号，以便于追溯
+            vid_basename = os.path.basename(v_list[idx]).split('.')[0][:4]
+            used_params.append(f"{vid_basename}_s{int(m_scale*100)}g{int(gamma*100)}")
+
+            # --- 3. 滤镜链拼接 ---
             f = (
                 f"[{idx}:v]split[v_main{idx}][v_bg{idx}];"
-                f"[v_bg{idx}]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur={blur_val}:10,eq=gamma={gamma},fps=30[bg_fin{idx}];"
-                f"[v_main{idx}]scale={main_w}:-2,fps=30,unsharp=3:3:0.7,colorchannelmixer=rr={r_mix}:gg={g_mix}[main_fin{idx}];"
-                f"[bg_fin{idx}][main_fin{idx}]overlay=(W-w)/2+{rand_x_offset}:(H-h)/2+{rand_y_offset},"
-                f"noise=alls=2:allf=t[v{idx}];"
+                # 背景：极速模糊 (126x224为精确9:16)，强制统一fps=30防止concat拼接失败
+                f"[v_bg{idx}]scale=126:224,boxblur=5:1,scale=1080:1920,fps=30[bg_fin{idx}];"
+                # 主体：缩放 + 调色 + 锐化 + 统一帧率
+                f"[v_main{idx}]scale={main_w}:-2,fps=30,"
+                f"eq=brightness={bright}:contrast={cont}:gamma={gamma},"
+                f"unsharp=3:3:{sh_val}[main_fin{idx}];"
+                # 叠加：居中并应用随机偏移 (注意末尾不要加分号，否则后续 join 会产生 ;; 导致报错)
+                f"[bg_fin{idx}][main_fin{idx}]overlay=(W-w)/2+{r_x}:(H-h)/2+{r_y}[v{idx}]"
             )
             f_list.append(f)
             
-            # 音频滤镜：变速、音量调整、统一采样率以防合并失败
-            a = f"[{idx}:a]atempo={atempo},volume={volume},aresample=44100[a{idx}];"
+            # --- 4. 声纹深度重组 (atempo) ---
+            # 0.99x - 1.01x 随机变速，音调不变，但声纹波形完全改变
+            a_speed = random.uniform(0.995, 1.005)
+            # 注意末尾不要加分号
+            a = f"[{idx}:a]atempo={a_speed},aresample=44100[a{idx}]"
             a_list.append(a)
 
-        filter_complex = "".join(f_list) + "".join(a_list) + f"[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[outv][outa]"
+        # 拼接优化：用 ";" 连接列表元素，确保没有多余或缺失的分号导致 FFmpeg 报错
+        filter_complex = ";".join(f_list) + ";" + ";".join(a_list) + ";" + f"[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[outv][outa]"
 
+        # 生成基于去重规则的动态文件名 (格式: remix_索引_素材组合及参数摘要.mp4)
+        # 例如: remix_1_vid1_s97g101_vid2_s96g98_vid3_s98g102.mp4
+        param_str = "_".join(used_params)
+        output_name = os.path.join(output_folder, f"remix_{i+1}_{param_str}.mp4")
 
         # 进一步在输出前添加极细微的全局噪点 (1%透明度，机器可感，人眼不可感)
         # 改进：添加 -map_metadata -1 抹除文件原始元数据，提升去重成功率
-        cmd = f'ffmpeg -y {inputs} -filter_complex "{filter_complex}" -map "[outv]" -map "[outa]" -map_metadata -1 -c:v h264_nvenc -b:v 5M "{output_name}"'
+        cmd = f'ffmpeg -y {inputs} -filter_complex "{filter_complex}" -map "[outv]" -map "[outa]" -map_metadata -1 -c:v h264_nvenc -preset p1 -threads 0 -b:v 6M "{output_name}"'
         
         subprocess.run(cmd, shell=True)
 
