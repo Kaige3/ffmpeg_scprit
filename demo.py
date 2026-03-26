@@ -77,7 +77,7 @@ def generate_shuffled_batch(input_folder, output_folder, max_count=5, merge_num=
             vid_basename = os.path.basename(v_list[idx]).split('.')[0][:4]
             used_params.append(f"{vid_basename}_s{int(m_scale*100)}g{int(gamma*100)}")
 
-            # --- 3. 滤镜链拼接 ---
+            # --- 3. 滤镜链拼接
             f = (
                 f"[{idx}:v]split[v_main{idx}][v_bg{idx}];"
                 # 背景：极速模糊 (126x224为精确9:16)，强制统一fps=30防止concat拼接失败
